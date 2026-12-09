@@ -95,6 +95,9 @@ sign_modded_app() {
         return 1
     fi
 
+    if ! sign_if_present "$identity" "$MODDED_APP/Contents/Frameworks/Sentry.framework"; then
+        return 1
+    fi
     if ! codesign --force --options runtime --sign "$identity" "$MODDED_APP/Contents/Frameworks/SpliceKit.framework"; then
         return 1
     fi
@@ -320,17 +323,12 @@ if [ -d "$LUA_DIR" ]; then
     log "Built: $LUA_LIB"
 fi
 
-info "Compiling ${#SOURCES[@]} source files..."
-clang -arch arm64 -arch x86_64 \
-    -mmacosx-version-min=14.0 \
-    -framework Foundation -framework AppKit -framework AVFoundation -framework Speech -framework CoreServices \
-    -fobjc-arc -fmodules -Wno-deprecated-declarations \
-    -undefined dynamic_lookup -dynamiclib \
-    -install_name @rpath/SpliceKit.framework/Versions/A/SpliceKit \
-    -I "$REPO_DIR/Sources" \
-    "${SOURCES[@]}" $LUA_FLAGS \
-    -o "$BUILD_DIR/SpliceKit" 2>&1
-
+info "Building SpliceKit dylib via Makefile..."
+if ! make -C "$REPO_DIR" build/SpliceKit >"$BUILD_DIR/make.log" 2>&1; then
+    tail -20 "$BUILD_DIR/make.log"
+    err "Build failed (see $BUILD_DIR/make.log)"
+    exit 1
+fi
 log "Built: $(file "$BUILD_DIR/SpliceKit" | grep -o 'universal.*')"
 
 # ============================================================
@@ -345,11 +343,18 @@ mkdir -p "$FW_DIR/Versions/A/Resources"
 # Copy dylib
 cp "$BUILD_DIR/SpliceKit" "$FW_DIR/Versions/A/SpliceKit"
 
+# The dylib links against Sentry.framework; embed it next to SpliceKit.framework
+SENTRY_SRC="$REPO_DIR/patcher/Frameworks/Sentry.framework"
+if [[ -d "$SENTRY_SRC" ]]; then
+    rm -rf "$MODDED_APP/Contents/Frameworks/Sentry.framework"
+    cp -R "$SENTRY_SRC" "$MODDED_APP/Contents/Frameworks/Sentry.framework"
+fi
+
 # Create symlinks. Use -n so repeated patch runs replace the symlink itself
 # instead of following it into Versions/A and creating recursive loops.
-cd "$FW_DIR/Versions" && ln -sfn A Current
-cd "$FW_DIR" && ln -sfn Versions/Current/SpliceKit SpliceKit
-cd "$FW_DIR" && ln -sfn Versions/Current/Resources Resources
+(cd "$FW_DIR/Versions" && ln -sfn A Current)
+(cd "$FW_DIR" && ln -sfn Versions/Current/SpliceKit SpliceKit)
+(cd "$FW_DIR" && ln -sfn Versions/Current/Resources Resources)
 
 # Create Info.plist
 cat > "$FW_DIR/Versions/A/Resources/Info.plist" << 'PLIST'
@@ -377,7 +382,7 @@ step "Step 4: Injecting dylib into FCP binary"
 BINARY="$MODDED_APP/Contents/MacOS/Final Cut Pro"
 
 # Check if already injected
-if otool -L "$BINARY" 2>/dev/null | grep -q SpliceKit; then
+if otool -L "$BINARY" 2>/dev/null | grep -q "@rpath/SpliceKit.framework/Versions/A/SpliceKit"; then
     log "Already injected (skipping)"
 else
     # Build insert_dylib if needed
@@ -417,6 +422,12 @@ fi
 # ============================================================
 # Step 5: Create entitlements and re-sign
 # ============================================================
+# Add speech and microphone usage descriptions for transcript + command palette dictation.
+# Must happen before signing: editing Info.plist afterwards invalidates the signature.
+/usr/libexec/PlistBuddy -c "Set :NSSpeechRecognitionUsageDescription 'SpliceKit uses speech recognition for transcript editing and command palette voice dictation inside Final Cut Pro.'" "$MODDED_APP/Contents/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :NSSpeechRecognitionUsageDescription string 'SpliceKit uses speech recognition for transcript editing and command palette voice dictation inside Final Cut Pro.'" "$MODDED_APP/Contents/Info.plist" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Set :NSMicrophoneUsageDescription 'SpliceKit uses the microphone for LiveCam capture and command palette voice dictation inside Final Cut Pro.'" "$MODDED_APP/Contents/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string 'SpliceKit uses the microphone for LiveCam capture and command palette voice dictation inside Final Cut Pro.'" "$MODDED_APP/Contents/Info.plist" 2>/dev/null || true
+log "Speech recognition and microphone permissions configured"
+
 step "Step 5: Re-signing (this takes a moment)"
 
 # Create entitlements
@@ -482,14 +493,10 @@ fi
 # ============================================================
 step "Step 6: Configuring defaults"
 
-defaults write com.apple.FinalCut CloudContentFirstLaunchCompleted -bool true 2>/dev/null || true
-defaults write com.apple.FinalCut FFCloudContentDisabled -bool true 2>/dev/null || true
+defaults write "$HOME/Library/Preferences/com.apple.FinalCut" CloudContentFirstLaunchCompleted -bool true 2>/dev/null || true
+defaults write "$HOME/Library/Preferences/com.apple.FinalCut" FFCloudContentDisabled -bool true 2>/dev/null || true
 log "CloudContent defaults set"
 
-# Add speech and microphone usage descriptions for transcript + command palette dictation
-/usr/libexec/PlistBuddy -c "Set :NSSpeechRecognitionUsageDescription 'SpliceKit uses speech recognition for transcript editing and command palette voice dictation inside Final Cut Pro.'" "$MODDED_APP/Contents/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :NSSpeechRecognitionUsageDescription string 'SpliceKit uses speech recognition for transcript editing and command palette voice dictation inside Final Cut Pro.'" "$MODDED_APP/Contents/Info.plist" 2>/dev/null || true
-/usr/libexec/PlistBuddy -c "Set :NSMicrophoneUsageDescription 'SpliceKit uses the microphone for LiveCam capture and command palette voice dictation inside Final Cut Pro.'" "$MODDED_APP/Contents/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string 'SpliceKit uses the microphone for LiveCam capture and command palette voice dictation inside Final Cut Pro.'" "$MODDED_APP/Contents/Info.plist" 2>/dev/null || true
-log "Speech recognition and microphone permissions configured"
 
 # ============================================================
 # Step 7: Create MCP config

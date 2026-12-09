@@ -5599,6 +5599,14 @@ SPLICEKIT_BRAW_EXTERN_C NSDictionary *SpliceKit_handleBRAWDescribeImmersive(NSDi
     return SpliceKit_handleBRAWProbe(params);
 }
 
+// Stubs for builds without the Blackmagic RAW SDK. Without them the link check fails with
+// "undefined SpliceKit_* symbols" (SpliceKit.m and SpliceKitServer.m reference both).
+SPLICEKIT_BRAW_EXTERN_C void SpliceKit_bootstrapBRAWAtLaunchPhase(NSString *phase) { (void)phase; }
+SPLICEKIT_BRAW_EXTERN_C NSDictionary *SpliceKit_handleBRAWAVProbe(NSDictionary *params) {
+    (void)params;
+    return @{ @"error": @"Blackmagic RAW SDK not installed" };
+}
+
 SPLICEKIT_BRAW_EXTERN_C NSDictionary *SpliceKit_handleBRAWReadMotionSamples(NSDictionary *params) {
     return SpliceKit_handleBRAWProbe(params);
 }
